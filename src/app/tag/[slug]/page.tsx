@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { getAllTags, getArticlesByTag } from "@/lib/articles";
+import { getAllTags, getArticlesByTag, isMeaningfulTag, MIN_TAG_ARTICLES } from "@/lib/articles";
 import { ArticleCard } from "@/components/ui/ArticleCard";
 import { buildPageMetadata } from "@/lib/seo";
 
@@ -17,13 +17,14 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const tag = decodeURIComponent(slug);
+  if (!isMeaningfulTag(tag)) return { robots: { index: false, follow: false } };
   const articles = await getArticlesByTag(tag);
   const metadata = buildPageMetadata({
     title: `#${tag}`,
     description: `Artigos publicados com a etiqueta ${tag} no portal SAÚDE INTEGRAL.`,
     path: `/tag/${encodeURIComponent(tag)}`,
   });
-  if (articles.length < 3) {
+  if (articles.length < MIN_TAG_ARTICLES) {
     return { ...metadata, robots: { index: false, follow: true } };
   }
   return metadata;
@@ -36,6 +37,8 @@ export default async function TagPage({
 }) {
   const { slug } = await params;
   const tag = decodeURIComponent(slug);
+  // Palavra solta como etiqueta (ex.: /tag/nosso) não tem página: 404 de verdade.
+  if (!isMeaningfulTag(tag)) notFound();
   const articles = await getArticlesByTag(tag);
   if (!articles.length) notFound();
 

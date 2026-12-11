@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { Suspense, useEffect, useRef } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { analyticsConfig } from "@/lib/site";
 
@@ -95,9 +95,29 @@ export function trackEvent(
   }
 }
 
-export function AnalyticsProvider({ children }: { children: React.ReactNode }) {
+/**
+ * Dispara page_view a cada navegação. Fica isolado (com Suspense próprio no provider)
+ * porque useSearchParams exige um Suspense acima dele: se o Suspense envolvesse a
+ * página inteira, o status HTTP 200 sairia antes de notFound()/redirect(), e página
+ * inexistente responderia 200 em vez de 404 ("soft 404").
+ */
+function PageViewTracker({ onPageView }: { onPageView: () => void }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  useEffect(() => {
+    onPageView();
+    trackEvent("page_view", {
+      page_title: document.title,
+      page_search: searchParams?.toString() || "",
+    });
+    // onPageView só zera refs do provider: não precisa disparar de novo se mudar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname, searchParams]);
+  return null;
+}
+
+export function AnalyticsProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   const readingStart = useRef<number>(Date.now());
   const maxScroll = useRef(0);
   const fired = useRef<Set<number>>(new Set());
@@ -130,15 +150,11 @@ export function AnalyticsProvider({ children }: { children: React.ReactNode }) {
 
   }, []);
 
-  useEffect(() => {
+  const resetReading = () => {
     readingStart.current = Date.now();
     maxScroll.current = 0;
     fired.current = new Set();
-    trackEvent("page_view", {
-      page_title: document.title,
-      page_search: searchParams?.toString() || "",
-    });
-  }, [pathname, searchParams]);
+  };
 
   useEffect(() => {
     const onScroll = () => {
@@ -189,5 +205,12 @@ export function AnalyticsProvider({ children }: { children: React.ReactNode }) {
     };
   }, [pathname]);
 
-  return <>{children}</>;
+  return (
+    <>
+      <Suspense fallback={null}>
+        <PageViewTracker onPageView={resetReading} />
+      </Suspense>
+      {children}
+    </>
+  );
 }

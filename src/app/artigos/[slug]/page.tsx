@@ -7,9 +7,10 @@ import {
   formatDate,
   getAdjacentArticles,
   getAllSlugs,
-  getAllTags,
   getArticleBySlug,
+  getIndexableTags,
   getRelatedArticles,
+  isMeaningfulTag,
 } from "@/lib/articles";
 import { buildArticleJsonLd, buildPageMetadata } from "@/lib/seo";
 import { ReadingProgress } from "@/components/article/ReadingProgress";
@@ -81,8 +82,8 @@ export default async function ArticlePage({
   const jsonLd = buildArticleJsonLd(article);
   const profile = getAuthorProfile(article.author);
   const goldTip = extractGoldTip(article.content, article.goldTip);
-  // Só linka tags com 3+ artigos (mesmo critério de indexação/sitemap da página de tag).
-  const linkableTags = (await getAllTags()).filter((t) => t.count >= 3).map((t) => t.tag);
+  // Só linka tags com página indexável (mesmo critério do sitemap e da página de tag).
+  const linkableTags = (await getIndexableTags()).map((t) => t.tag);
   const integration = getIntegrationBoxes(article);
   const articleBodyHtml = stripPracticeSection(article.content);
   const updated =
@@ -192,7 +193,7 @@ export default async function ArticlePage({
         </article>
 
         <ArticleSidebar
-          tags={article.tags}
+          tags={article.tags.filter(isMeaningfulTag)}
           linkableTags={linkableTags}
           category={article.category}
           categorySlug={article.categorySlug}

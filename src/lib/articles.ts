@@ -29,8 +29,96 @@ async function allEffective(): Promise<Article[]> {
   return (await loadAllArticles()).map((a) => applySchedule(a, now));
 }
 
+/**
+ * Trechos de alegação de saúde que existem nas cópias salvas no CMS (que
+ * sobrepõem os arquivos do repositório). Rodam antes das regras gerais.
+ */
+const CLAIM_REWRITES: Array<[RegExp, string]> = [
+  [/poluição eletromagnética vindas das telas/g, "excesso de estímulos vindos das telas"],
+  [
+    /A Terra, que possui uma carga naturalmente regeneradora, absorve esse excesso de energia estagnada que guardamos no peito e na mente\./g,
+    "Para muita gente, esse contato funciona como uma pausa que ajuda a soltar a tensão acumulada no peito e na mente.",
+  ],
+  [
+    /ajudando a queimar açúcar no sangue, prevenindo o diabetes tipo 2 e mantendo o seu metabolismo acelerado/g,
+    "ajudando o corpo a usar melhor o açúcar do sangue, algo associado a menor risco de diabetes tipo 2",
+  ],
+  [
+    /a hidratação profunda celular, que ensinamos a manter no Artigo 5 da Saúde do Corpo, garante que as suas cartilagens[^.<]*\./g,
+    "manter-se bem hidratado contribui para o bom funcionamento das articulações, que dependem de água para se manterem lubrificadas.",
+  ],
+  [
+    /atua como um poderoso protetor neurológico, mantendo o cérebro jovem, ativo e afastando doenças degenerativas como o Alzheimer\./g,
+    "é associado, em estudos, a um envelhecimento mais saudável e a uma mente mais ativa.",
+  ],
+  [
+    /O isolamento social e a solidão na terceira idade liberam níveis de cortisol tão tóxicos na corrente sanguínea que são comparados ao impacto de fumar 15 cigarros por dia\./g,
+    "Pesquisas associam o isolamento social e a solidão na terceira idade a um risco maior para a saúde, comparável em alguns estudos ao de hábitos como fumar.",
+  ],
+  [
+    /que blinda a sua mente contra o declínio cognitivo, garantindo que você chegue ao futuro com um cérebro ágil, afiado e cheio de lucidez!/g,
+    "que ajuda a manter a mente ativa e é associada, em estudos, a um envelhecimento cognitivo mais saudável.",
+  ],
+  [
+    /técnica havaiana ancestral de cura e reconciliação baseada em quatro frases muito simples, mas com uma força vibracional imensa:/g,
+    "prática havaiana tradicional de reconciliação baseada em quatro frases muito simples:",
+  ],
+];
+
+// "da Saúde do Corpo", "desta série" etc. que vêm depois de "Artigo N".
+const SERIE = String.raw`(?: da Saúde (?:do Corpo|Espiritual|da Mente))?(?: (?:desta|da nossa) (?:série|pauta|releitura))?`;
+const ART = String.raw`Artigo \d+` + SERIE;
+
+/**
+ * Resíduos de série/roteiro em qualquer artigo, venha ele do repositório ou do
+ * CMS: "no Artigo 7", "Não perca o próximo texto da nossa série", "[cite: 1]".
+ * Os artigos são lidos avulsos pelo Google, então a referência vira tema.
+ */
+const SERIES_REWRITES: Array<[RegExp, string]> = [
+  [/\s*\[cite:[^\]]*\]/g, ""],
+  [/<p>[^<]*pronto para publicação[^<]*<\/p>\s*/gi, ""],
+  [/\s+\](?=\s*<\/p>)/g, ""],
+  [new RegExp(String.raw`Conforme vimos no Artigo \d+: `, "g"), "Conforme vimos no nosso artigo "],
+  [new RegExp(String.raw`(?:lá )?no (?:nosso )?${ART} sobre `, "g"), "no nosso artigo sobre "],
+  [new RegExp(String.raw`(o|do) nosso ${ART} sobre `, "g"), "$1 nosso artigo sobre "],
+  [new RegExp(String.raw`do ${ART} sobre `, "g"), "do nosso artigo sobre "],
+  [new RegExp(String.raw`(?:Conforme|Como) vimos no ${ART}, (\S)`, "g"), "Como já vimos por aqui, $1"],
+  // orações que só apontam para o número: somem
+  [
+    new RegExp(
+      String.raw`,? (?:(?:exatamente|já) )?(?:como|conforme) (?:\S+ )?(?:vimos|orientamos|discutimos|estudamos|aprendemos|falamos) (?:lá )?no ${ART}(?=[,;).])`,
+      "g"
+    ),
+    "",
+  ],
+  [new RegExp(String.raw`,? (?:um )?conceito (?:de que falamos|que \S+) (?:lá )?no ${ART}(?=[,;).])`, "g"), ""],
+  [new RegExp(String.raw`,? que (?:\S+)(?: a \S+)? (?:lá )?no ${ART}(?=[\s,;).—])`, "g"), ""],
+  [new RegExp(String.raw` do ${ART}(?=[\s,;).—])`, "g"), ""],
+  [new RegExp(String.raw` (?:lá )?no (?:nosso )?${ART}`, "g"), " em outro artigo do portal"],
+  [/Gostou desta série de artigos\?/g, "Gostou deste artigo?"],
+  [/Gostou deste artigo e de toda a nossa jornada\?/g, "Gostou deste artigo?"],
+  [/\s*Parabéns por (?:concluir|chegar)[^.!<]*(?:série|pauta|jornada)[^.!<]*[.!]/g, ""],
+  [/Ao fechar esta série de textos,/g, "Para colocar tudo isso em prática,"],
+  [/ao longo desta série de textos/g, "em outros artigos do portal"],
+  // "No nosso próximo encontro, vamos falar sobre X." some; o "Leia também" a seguir já indica o texto
+  [/\s*[^.!?<>]*próximo encontro[^.!?<]*[.!?]/g, ""],
+  [
+    /Não perca (?:o |a )?(?:nosso |nossa )?(?:próximo |último )?(?:texto|artigo)(?: da (?:nossa )?série)?(?: sobre)?:? /g,
+    "Leia também: ",
+  ],
+  [/não deixe de ler o nosso próximo artigo sobre/g, "leia também o nosso artigo sobre"],
+];
+
+/** Limpa resíduos de série e alegações sem base; exportado para teste e para o script de conteúdo. */
+export function cleanEditorialResidue(html: string): string {
+  let out = html;
+  for (const [re, rep] of CLAIM_REWRITES) out = out.replace(re, rep);
+  for (const [re, rep] of SERIES_REWRITES) out = out.replace(re, rep);
+  return out;
+}
+
 function enhanceContent(html: string): string {
-  let out = html.replace(/<p>\s*Artigo\s+\d+\s*:[^<]*<\/p>\s*/gi, "");
+  let out = cleanEditorialResidue(html).replace(/<p>\s*Artigo\s+\d+\s*:[^<]*<\/p>\s*/gi, "");
 
   out = out.replace(/<p>\s*\(Nota de Link Interno:[\s\S]*?<\/p>/gi, (match) => {
     if (/Detox Mental|Excesso de Informação/i.test(match)) {
@@ -66,7 +154,7 @@ function enhanceContent(html: string): string {
       ""
     )
     .replace(
-      /os batimentos cardíacos desaceleram, a pressão arterial estabiliza e aquela incômoda sensação de aperto no peito e nó na garganta se dissolve por completo/gi,
+      /os batimentos cardíacos desaceleram, a pressão arterial estabiliza e aquela incômoda sensação de aperto no peito e nó na garganta se dissolve por completo(?:, trazendo uma sensação de serenidade renovada)?/gi,
       "a respiração pode ficar um pouco mais lenta. Isso não mede pressão arterial e não faz um aperto no peito desaparecer"
     );
 

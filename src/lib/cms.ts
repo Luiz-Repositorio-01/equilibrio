@@ -113,8 +113,20 @@ type StoredArticle = Article & { deleted?: boolean };
 let articlesCache: { at: number; items: Article[] } | null = null;
 const isBuild = () => process.env.NEXT_PHASE === "phase-production-build";
 
+/** Índice de busca pré-computado (por instância, TTL curto). Zerado junto com o cache de artigos. */
+const SEARCH_INDEX_TTL_MS = 5 * 60_000;
+let searchIndexCache: { at: number; value: unknown } | null = null;
+export function getCachedSearchIndex<T>(): T | null {
+  if (!searchIndexCache || Date.now() - searchIndexCache.at > SEARCH_INDEX_TTL_MS) return null;
+  return searchIndexCache.value as T;
+}
+export function setCachedSearchIndex<T>(value: T) {
+  searchIndexCache = { at: Date.now(), value };
+}
+
 export function invalidateArticleCache() {
   articlesCache = null;
+  searchIndexCache = null;
 }
 
 /** Slugs existentes (cache curto) — usado para validar visitas sem ler tudo a cada view. */
@@ -504,6 +516,16 @@ export async function trackMetricEvent(name: string, meta?: { path?: string; slu
     await recordPageView(meta?.slug);
     return;
   }
+  // Contador atômico no banco (supabase/blog-metrics.sql). Se a migration ainda não existir, cai no caminho antigo.
+  if (blobEnabled()) {
+    try {
+      await storeRpc("blog_increment_metric", { p_name: name });
+      return;
+    } catch {
+      /* migration pendente: segue para o caminho antigo */
+    }
+  }
+
   const metrics = await hydrateRealMetrics();
 
   metrics.events[name] = (metrics.events[name] || 0) + 1;
@@ -513,8 +535,23 @@ export async function trackMetricEvent(name: string, meta?: { path?: string; slu
   return metrics;
 }
 
+/** Contadores atômicos de eventos. Retorna null se a migration ainda não existir (usa o documento antigo). */
+async function readEventCounters(): Promise<Record<string, number> | null> {
+  if (!blobEnabled()) return null;
+  try {
+    const rows = (await storeRpc<{ name: string; total: number }[]>("blog_metric_totals")) || [];
+    return Object.fromEntries(rows.map((r) => [r.name, Number(r.total)]));
+  } catch {
+    return null;
+  }
+}
+
 export async function getMetrics(): Promise<SiteMetrics> {
   const metrics = await hydrateRealMetrics();
+  const counters = await readEventCounters();
+  // Não altera o cache em memória: mescla só na resposta.
+  const events = counters ? { ...metrics.events, ...counters } : metrics.events;
+  const newsletterSignups = counters?.newsletter_signup ?? metrics.newsletterSignups;
   const totals = await getViewTotals({ fresh: true }); // painel do admin: sempre atualizado
 
   const publishedBySlug = new Map(
@@ -533,10 +570,10 @@ export async function getMetrics(): Promise<SiteMetrics> {
     pageViews: totals.site,
     // Visitantes únicos não são medidos (antes era uma estimativa inventada: 62% das views).
     uniqueVisitors: 0,
-    newsletterSignups: metrics.newsletterSignups,
+    newsletterSignups,
     avgScroll: metrics.avgScroll,
     avgReadingTime: metrics.avgReadingTime,
-    events: metrics.events,
+    events,
     topArticles,
   };
 }

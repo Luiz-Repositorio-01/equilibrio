@@ -11,6 +11,47 @@ declare global {
   }
 }
 
+// Eventos de métrica são agrupados: um POST para vários eventos, em vez de um por visita/clique.
+type MetricItem = { name: string; path: string; slug?: string };
+let metricQueue: MetricItem[] = [];
+let metricTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushMetrics(useBeacon = false) {
+  if (metricTimer) {
+    clearTimeout(metricTimer);
+    metricTimer = null;
+  }
+  if (metricQueue.length === 0) return;
+  const body = JSON.stringify({ events: metricQueue });
+  metricQueue = [];
+  if (useBeacon && typeof navigator !== "undefined" && navigator.sendBeacon) {
+    navigator.sendBeacon("/api/metrics", new Blob([body], { type: "application/json" }));
+    return;
+  }
+  fetch("/api/metrics", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
+function queueMetric(item: MetricItem) {
+  metricQueue.push(item);
+  if (metricQueue.length >= 10) {
+    flushMetrics();
+    return;
+  }
+  if (!metricTimer) metricTimer = setTimeout(() => flushMetrics(), 5000);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => flushMetrics(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushMetrics(true);
+  });
+}
+
 export function trackEvent(
   name: string,
   params: Record<string, string | number | boolean | undefined> = {}
@@ -46,15 +87,11 @@ export function trackEvent(
       name
     )
   ) {
-    fetch("/api/metrics", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        path: window.location.pathname,
-        slug: typeof params.slug === "string" ? params.slug : undefined,
-      }),
-    }).catch(() => undefined);
+    queueMetric({
+      name,
+      path: window.location.pathname,
+      slug: typeof params.slug === "string" ? params.slug : undefined,
+    });
   }
 }
 

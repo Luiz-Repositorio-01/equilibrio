@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { cache } from "react";
+import { revalidateTag, unstable_cache } from "next/cache";
 import type { AdSlotConfig, Article, ArticleSummary, NewsletterLead, SiteMetrics } from "./types";
 import { siteConfig } from "./site";
 import { loadMetricsFromBlob, saveMetricsToBlob } from "./metrics-blob";
@@ -107,9 +108,10 @@ function toSummary(article: Article): ArticleSummary {
 
 type StoredArticle = Article & { deleted?: boolean };
 
-// Cache só durante o build. Em produção NÃO guardamos a lista entre requisições:
-// um servidor com lista de 15s atrás regenerava a página com o artigo já removido
-// e a deixava "guardada" por 5 min. A regeneração (ISR) é rara, então ler fresco é barato.
+// Cache em memória só durante o build. Em produção a lista do Supabase fica no Data Cache
+// da Vercel (compartilhado entre instâncias, ver readRemoteArticles), invalidado por tag
+// ao salvar ou apagar. Antes não havia cache: cada regeneração ISR relia todos os artigos
+// com o conteúdo inteiro, o que pesava no Fluid Active CPU.
 let articlesCache: { at: number; items: Article[] } | null = null;
 const isBuild = () => process.env.NEXT_PHASE === "phase-production-build";
 
@@ -124,16 +126,30 @@ export function setCachedSearchIndex<T>(value: T) {
   searchIndexCache = { at: Date.now(), value };
 }
 
+const ARTICLES_TAG = "cms-articles";
+/** Rede de segurança para edições feitas direto no banco (fora do admin). */
+const REMOTE_ARTICLES_TTL_S = 120;
+
 export function invalidateArticleCache() {
   articlesCache = null;
   searchIndexCache = null;
+  slugsCache = null;
+  // Zera o Data Cache em todas as instâncias: artigo apagado some na próxima regeneração.
+  // Fora do servidor Next (scripts) não há cache a invalidar.
+  if (process.env.NEXT_RUNTIME) {
+    try {
+      revalidateTag(ARTICLES_TAG);
+    } catch (err) {
+      console.warn("[cms] revalidateTag falhou:", err instanceof Error ? err.message : err);
+    }
+  }
 }
 
 /** Slugs existentes (cache curto) — usado para validar visitas sem ler tudo a cada view. */
 let slugsCache: { at: number; set: Set<string> } | null = null;
 export async function getKnownSlugs(): Promise<Set<string>> {
   if (slugsCache && Date.now() - slugsCache.at < 120_000) return slugsCache.set;
-  const set = new Set((await loadAllArticles({ fresh: true })).map((a) => a.slug));
+  const set = new Set((await loadAllArticles()).map((a) => a.slug));
   slugsCache = { at: Date.now(), set };
   return set;
 }
@@ -158,7 +174,7 @@ function readFsArticles(): Article[] {
  * + camada do Blob (artigos novos/editados pelo admin em produção).
  * O Blob sempre prevalece sobre o arquivo empacotado no deploy.
  */
-async function readAllArticlesNow(): Promise<Article[]> {
+async function readAllArticlesNow(fresh = false): Promise<Article[]> {
   if (isBuild() && articlesCache && Date.now() - articlesCache.at < 10 * 60_000) {
     return articlesCache.items;
   }
@@ -166,7 +182,7 @@ async function readAllArticlesNow(): Promise<Article[]> {
   const bySlug = new Map<string, Article>();
   for (const a of readFsArticles()) bySlug.set(a.slug, a);
 
-  for (const a of await blobListJson<StoredArticle>(BLOB_ARTICLE_PREFIX)) {
+  for (const a of await readRemoteArticles(fresh)) {
     if (!a?.slug) continue;
     if (a.deleted) bySlug.delete(a.slug);
     else bySlug.set(a.slug, a);
@@ -181,11 +197,35 @@ async function readAllArticlesNow(): Promise<Article[]> {
   return items;
 }
 
-// Dentro de uma mesma renderização a lista é lida uma vez só (cache por requisição).
-const readAllArticlesPerRequest = cache(readAllArticlesNow);
+const listRemoteArticlesCached = unstable_cache(
+  () => blobListJson<StoredArticle>(BLOB_ARTICLE_PREFIX),
+  ["cms-remote-articles"],
+  { tags: [ARTICLES_TAG], revalidate: REMOTE_ARTICLES_TTL_S }
+);
 
+/**
+ * Artigos gravados pelo admin no Supabase. No servidor Next usa o Data Cache (tag
+ * ARTICLES_TAG); `fresh` (telas do admin) e scripts fora do Next leem direto do banco.
+ * O agendamento não depende deste cache: applySchedule roda a cada renderização.
+ */
+async function readRemoteArticles(fresh: boolean): Promise<StoredArticle[]> {
+  if (fresh || !process.env.NEXT_RUNTIME || isBuild() || !blobEnabled()) {
+    return blobListJson<StoredArticle>(BLOB_ARTICLE_PREFIX);
+  }
+  try {
+    return await listRemoteArticlesCached();
+  } catch (err) {
+    console.warn("[cms] cache de artigos indisponível:", err instanceof Error ? err.message : err);
+    return blobListJson<StoredArticle>(BLOB_ARTICLE_PREFIX);
+  }
+}
+
+// Dentro de uma mesma renderização a lista é lida uma vez só (cache por requisição).
+const readAllArticlesPerRequest = cache(() => readAllArticlesNow(false));
+
+/** `fresh`: ignora todos os caches (telas do admin, logo após salvar). */
 export async function loadAllArticles(opts?: { fresh?: boolean }): Promise<Article[]> {
-  return opts?.fresh ? readAllArticlesNow() : readAllArticlesPerRequest();
+  return opts?.fresh ? readAllArticlesNow(true) : readAllArticlesPerRequest();
 }
 
 /** Mantém content/index.json em dia quando o disco é gravável (dev local). */

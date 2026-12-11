@@ -10,6 +10,19 @@ const nextConfig: NextConfig = {
   compress: true,
   poweredByHeader: false,
   reactStrictMode: true,
+  async rewrites() {
+    return {
+      // /artigos?page=N continua sendo o endereço público, mas é servido pela rota
+      // estática /artigos/pagina/N (ISR) em vez de renderizar a cada acesso.
+      beforeFiles: [
+        {
+          source: "/artigos",
+          has: [{ type: "query", key: "page", value: "(?<page>\\d{1,4})" }],
+          destination: "/artigos/pagina/:page",
+        },
+      ],
+    };
+  },
   async redirects() {
     return [
       {

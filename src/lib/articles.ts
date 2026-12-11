@@ -1,5 +1,5 @@
 import type { Article, ArticleSummary } from "./types";
-import { loadAllArticles } from "./cms";
+import { getCachedSearchIndex, loadAllArticles, setCachedSearchIndex } from "./cms";
 import { applyEditorial } from "./editorial";
 
 /**
@@ -227,10 +227,19 @@ export async function getAllCategories(): Promise<{ name: string; slug: string; 
   }));
 }
 
-export async function searchArticles(query: string): Promise<ArticleSummary[]> {
-  const q = query.trim().toLowerCase();
-  if (!q) return [];
-  const terms = q.split(/\s+/).filter(Boolean);
+type SearchRow = {
+  a: ArticleSummary;
+  title: string;
+  tags: string[];
+  category: string;
+  blob: string;
+};
+
+/** Índice de busca: texto apresentado de cada artigo, calculado uma vez e reaproveitado. */
+async function getSearchRows(): Promise<SearchRow[]> {
+  const cached = getCachedSearchIndex<SearchRow[]>();
+  if (cached) return cached;
+
   const presentedText = new Map(
     (await allEffective()).map((article) => [
       article.slug,
@@ -238,31 +247,39 @@ export async function searchArticles(query: string): Promise<ArticleSummary[]> {
     ])
   );
 
-  return (await getArticleSummaries())
-    .map((a) => {
-      const hay = [
-        a.title,
-        a.subtitle,
-        a.excerpt,
-        a.category,
-        a.tags.join(" "),
-        a.author,
-      ]
-        .join(" ")
-        .toLowerCase();
+  const rows: SearchRow[] = (await getArticleSummaries()).map((a) => {
+    const hay = [a.title, a.subtitle, a.excerpt, a.category, a.tags.join(" "), a.author]
+      .join(" ")
+      .toLowerCase();
+    const contentHay = (presentedText.get(a.slug) || "").toLowerCase();
+    return {
+      a,
+      title: a.title.toLowerCase(),
+      tags: a.tags.map((t) => t.toLowerCase()),
+      category: a.category.toLowerCase(),
+      blob: `${hay} ${contentHay}`,
+    };
+  });
 
-      // Also search full content when available
-      const contentHay = (presentedText.get(a.slug) || "").toLowerCase();
-      const blob = `${hay} ${contentHay}`;
+  setCachedSearchIndex(rows);
+  return rows;
+}
 
+export async function searchArticles(query: string): Promise<ArticleSummary[]> {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const terms = q.split(/\s+/).filter(Boolean);
+
+  return (await getSearchRows())
+    .map((row) => {
       let score = 0;
       for (const term of terms) {
-        if (a.title.toLowerCase().includes(term)) score += 10;
-        if (a.tags.some((t) => t.toLowerCase().includes(term))) score += 6;
-        if (a.category.toLowerCase().includes(term)) score += 5;
-        if (blob.includes(term)) score += 2;
+        if (row.title.includes(term)) score += 10;
+        if (row.tags.some((t) => t.includes(term))) score += 6;
+        if (row.category.includes(term)) score += 5;
+        if (row.blob.includes(term)) score += 2;
       }
-      return { a, score };
+      return { a: row.a, score };
     })
     .filter((x) => x.score > 0)
     .sort((x, y) => y.score - x.score)

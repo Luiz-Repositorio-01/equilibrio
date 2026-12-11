@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
 import { Cormorant_Garamond, DM_Sans } from "next/font/google";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { AnalyticsProvider } from "@/components/providers/AnalyticsProvider";
@@ -87,11 +86,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className={`${display.variable} ${body.variable}`}>
         <ThemeProvider>
-          <Suspense fallback={null}>
-            <AnalyticsProvider>
-              <SiteShell>{children}</SiteShell>
-            </AnalyticsProvider>
-          </Suspense>
+          {/* Sem Suspense em volta da página: ele fazia notFound()/redirect() responderem
+              200 (soft 404). O Suspense que o useSearchParams exige fica dentro do provider. */}
+          <AnalyticsProvider>
+            <SiteShell>{children}</SiteShell>
+          </AnalyticsProvider>
         </ThemeProvider>
       </body>
     </html>

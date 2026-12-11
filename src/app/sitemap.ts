@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { getAllCategories, getAllTags, getArticleSummaries } from "@/lib/articles";
+import { getAllCategories, getArticleSummaries, getIndexableTags } from "@/lib/articles";
 import { EDITORIAL_REVISION } from "@/lib/editorial";
 import { siteConfig } from "@/lib/site";
 
@@ -8,7 +8,7 @@ export const revalidate = 300;
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const articles = await getArticleSummaries();
   const categories = await getAllCategories();
-  const tags = await getAllTags();
+  const tags = await getIndexableTags();
 
   const staticRoutes: MetadataRoute.Sitemap = [
     "",
@@ -34,9 +34,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: "weekly" as const,
       priority: 0.8,
     })),
-    ...tags
-      .filter((t) => t.count >= 3)
-      .map((t) => ({
+    ...tags.map((t) => ({
       url: `${siteConfig.url}/tag/${encodeURIComponent(t.tag)}`,
       lastModified: new Date(),
       changeFrequency: "weekly" as const,

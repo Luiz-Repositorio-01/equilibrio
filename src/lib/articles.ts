@@ -199,10 +199,46 @@ export async function getAdjacentArticles(slug: string): Promise<{
   };
 }
 
+/**
+ * Palavras soltas que entraram como etiqueta (ex.: "nosso", "apenas") e geravam páginas
+ * /tag/* indexáveis sem tema real: conteúdo de baixo valor para o Google e o AdSense.
+ */
+const TAG_STOPWORDS = new Set([
+  "a", "o", "as", "os", "um", "uma", "uns", "umas", "de", "da", "do", "das", "dos",
+  "em", "na", "no", "nas", "nos", "por", "para", "pra", "com", "sem", "sob", "sobre",
+  "entre", "até", "ate", "e", "ou", "mas", "que", "se", "como", "quando", "onde",
+  "porque", "pois", "então", "entao", "também", "tambem", "ainda", "já", "ja", "apenas",
+  "só", "so", "mesmo", "mesma", "mesmos", "mesmas", "muito", "muita", "muitos", "muitas",
+  "pouco", "pouca", "mais", "menos", "bem", "mal", "sempre", "nunca", "cada", "todo",
+  "toda", "todos", "todas", "outro", "outra", "outros", "outras", "nosso", "nossa",
+  "nossos", "nossas", "seu", "sua", "seus", "suas", "meu", "minha", "meus", "minhas",
+  "teu", "tua", "dele", "dela", "deles", "delas", "este", "esta", "estes", "estas",
+  "esse", "essa", "esses", "essas", "isto", "isso", "aquilo", "aquele", "aquela",
+  "ele", "ela", "eles", "elas", "você", "voce", "vocês", "voces", "nós", "eu",
+  "ser", "estar", "ter", "fazer", "pode", "podem", "deve", "devem", "é", "são", "sao",
+  "foi", "vai", "vez", "dia", "dias", "forma", "parte", "coisa", "coisas", "ano", "anos",
+]);
+
+/** Mínimo de artigos para a página da etiqueta ser indexada, linkada e ir ao sitemap. */
+export const MIN_TAG_ARTICLES = 3;
+
+/** Etiqueta com tema real (não é palavra solta nem curta demais). */
+export function isMeaningfulTag(tag: string): boolean {
+  const t = tag.trim().toLowerCase();
+  return t.length >= 3 && !TAG_STOPWORDS.has(t);
+}
+
+/** Etiquetas com página indexável: com tema e com artigos suficientes. */
+export async function getIndexableTags(): Promise<{ tag: string; count: number }[]> {
+  return (await getAllTags()).filter((t) => t.count >= MIN_TAG_ARTICLES);
+}
+
+/** Etiquetas com tema (palavras soltas ficam de fora: sem página, sem link, sem sitemap). */
 export async function getAllTags(): Promise<{ tag: string; count: number }[]> {
   const map = new Map<string, number>();
   for (const a of await getArticleSummaries()) {
     for (const tag of a.tags) {
+      if (!isMeaningfulTag(tag)) continue;
       map.set(tag, (map.get(tag) || 0) + 1);
     }
   }
